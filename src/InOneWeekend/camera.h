@@ -11,9 +11,18 @@
 // along with this software. If not, see <http://creativecommons.org/publicdomain/zero/1.0/>.
 //==============================================================================================
 
+#include <chrono>
+
 #include "hittable.h"
 #include "material.h"
+#include <sys/mman.h>
+#include <unistd.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <chrono>
+#include <vector>
 
+using namespace std::chrono;
 
 class camera {
   public:
@@ -30,24 +39,66 @@ class camera {
     double defocus_angle = 0;  // Variation angle of rays through each pixel
     double focus_dist = 10;    // Distance from camera lookfrom point to plane of perfect focus
 
+
+
     void render(const hittable& world) {
         initialize();
+        std::cout << "P3\n" << image_width << ' ' << image_height << "\n255\n" << std::flush; //Damit nicht jedes Kind nochmal die formatierung schreibt, flushen
+        auto start = high_resolution_clock::now();
 
-        std::cout << "P3\n" << image_width << ' ' << image_height << "\n255\n";
+        renderLine(world);
 
-        for (int j = 0; j < image_height; j++) {
-            std::clog << "\rScanlines remaining: " << (image_height - j) << ' ' << std::flush;
-            for (int i = 0; i < image_width; i++) {
-                color pixel_color(0,0,0);
-                for (int sample = 0; sample < samples_per_pixel; sample++) {
-                    ray r = get_ray(i, j);
-                    pixel_color += ray_color(r, max_depth, world);
+        auto stop = high_resolution_clock::now();
+        auto duration = duration_cast<microseconds>(stop - start);
+
+        std::clog << "\rDone in " << duration.count() <<" microseconds           \n";
+    }
+    void renderLine(const hittable& world) {
+        pid_t pid;
+        int numCores = 16;
+        int forkHeight = image_height / numCores;
+        std::vector<pid_t> child_pids;
+
+        for (int k = 0; k < numCores; k++) {
+            pid = fork();
+            if (pid == 0) {
+            int from = forkHeight * k;
+            int to;
+            if (k == numCores - 1) {
+                to = image_height;
+            } else {
+                to = from + forkHeight;
+            }
+            for (int j = from; j < to; j++) {
+                std::clog << "\rScanlines remaining: " << (image_height - j) << ' ' << std::flush;
+                for (int i = 0; i < image_width; i++) {
+                    color pixel_color(0,0,0);
+                    for (int sample = 0; sample < samples_per_pixel; sample++) {
+                        ray r = get_ray(i, j);
+                        pixel_color += ray_color(r, max_depth, world);
+                    }
+                    int currentPixel = (j * image_width) + i;
+                    write_color(rendered_image, pixel_samples_scale * pixel_color, currentPixel);
                 }
-                write_color(std::cout, pixel_samples_scale * pixel_color);
+            }
+                exit(0);
+            }
+            else if (pid > 0) {
+                child_pids.push_back(pid);
             }
         }
 
-        std::clog << "\rDone.                 \n";
+        // Auf alle Kinder warten
+        for (pid_t child_pid : child_pids) {
+            waitpid(child_pid, nullptr, 0);
+
+        }
+        for (int i = 0; i < image_width * image_height; i++) {
+            std::cout
+              << static_cast<int>(rendered_image[i].x()) << " "
+              << static_cast<int>(rendered_image[i].y())<< " "
+              << static_cast<int>(rendered_image[i].z())<< "\n";
+        }
     }
 
   private:
@@ -60,6 +111,7 @@ class camera {
     vec3   u, v, w;              // Camera frame basis vectors
     vec3   defocus_disk_u;       // Defocus disk horizontal radius
     vec3   defocus_disk_v;       // Defocus disk vertical radius
+    color *rendered_image;
 
     void initialize() {
         image_height = int(image_width / aspect_ratio);
@@ -68,6 +120,9 @@ class camera {
         pixel_samples_scale = 1.0 / samples_per_pixel;
 
         center = lookfrom;
+        int image_size = sizeof(color) * image_width * image_height;
+        rendered_image = (color *) mmap(nullptr, image_size,
+        PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 
         // Determine viewport dimensions.
         auto theta = degrees_to_radians(vfov);
